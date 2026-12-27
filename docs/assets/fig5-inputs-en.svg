@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="342" viewBox="0 0 1200 342" role="img" aria-labelledby="title desc">
+<title id="title">UC Merced front-end example</title>
+<desc id="desc">The conventional example averages a 256 by 256 grayscale grid before a Laplacian, yielding a 28 by 28 map. OECK weights nine positions directly, yielding an 85 by 85 map.</desc>
+<style>text {font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", Arial, sans-serif} .mono {font-family: Consolas, "Liberation Mono", monospace}</style>
+<rect x="1" y="1" width="1198" height="340" rx="18" fill="#fff" stroke="#d8e1eb" stroke-width="2"/>
+<path d="M2 19 Q2 2 19 2 H1181 Q1198 2 1198 19 V62 H2Z" fill="#eff4f8"/>
+<path d="M2 62 H1198 M26 202 H1174" stroke="#d7e0eb" stroke-width="1.5"/>
+<text x="32" y="40" font-size="22" fill="#455e74" font-weight="600" text-anchor="start">Group</text>
+<text x="255" y="40" font-size="22" fill="#455e74" font-weight="600" text-anchor="start">Grayscale input  256 × 256</text>
+<text x="656" y="40" font-size="22" fill="#455e74" font-weight="600" text-anchor="start">3 × 3 kernel, stride 3</text>
+<text x="1092" y="40" font-size="22" fill="#455e74" font-weight="600" text-anchor="middle">Output grid</text>
+<g id="conventional">
+<rect x="2" y="90" width="6" height="84" rx="3" fill="#3856b6"/>
+<text x="32" y="128" font-size="27" fill="#3856b6" font-weight="700" text-anchor="start">Conventional</text>
+<text x="32" y="161" font-size="21" fill="#455e74" font-weight="400" text-anchor="start" class="mono">area_averaged</text>
+<rect x="255" y="93" width="24" height="24" rx="4" fill="#3856b6" opacity="0.27"/>
+<rect x="282" y="93" width="24" height="24" rx="4" fill="#3856b6" opacity="0.49"/>
+<rect x="309" y="93" width="24" height="24" rx="4" fill="#3856b6" opacity="0.76"/>
+<rect x="255" y="120" width="24" height="24" rx="4" fill="#3856b6" opacity="0.39"/>
+<rect x="282" y="120" width="24" height="24" rx="4" fill="#3856b6" opacity="0.68"/>
+<rect x="309" y="120" width="24" height="24" rx="4" fill="#3856b6" opacity="1"/>
+<rect x="255" y="147" width="24" height="24" rx="4" fill="#3856b6" opacity="0.2"/>
+<rect x="282" y="147" width="24" height="24" rx="4" fill="#3856b6" opacity="0.48"/>
+<rect x="309" y="147" width="24" height="24" rx="4" fill="#3856b6" opacity="0.59"/>
+<text x="358" y="127" font-size="25" fill="#142d45" font-weight="600" text-anchor="start">3 × 3 area mean</text>
+<text x="358" y="161" font-size="22" fill="#455e74" font-weight="400" text-anchor="start">85 × 85 readings</text>
+<path d="M600 132 h32 m-10 -10 l10 10 -10 10" fill="none" stroke="#8298ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M973 132 h32 m-10 -10 l10 10 -10 10" fill="none" stroke="#8298ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="656" y="82" width="126" height="100" rx="9" fill="#e9eeff"/>
+<rect x="698" y="116" width="42" height="32" rx="5" fill="#3856b6"/>
+<text x="677" y="107" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="719" y="107" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="761" y="107" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="677" y="139" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="719" y="139" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">8</text>
+<text x="761" y="139" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="677" y="171" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="719" y="171" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="761" y="171" font-size="21" fill="#3856b6" font-weight="500" text-anchor="middle">−1</text>
+<text x="802" y="127" font-size="25" fill="#142d45" font-weight="600" text-anchor="start">Laplacian</text>
+<text x="802" y="161" font-size="22" fill="#455e74" font-weight="400" text-anchor="start">8 neighbors</text>
+<text x="1092" y="144" font-size="37" fill="#3856b6" font-weight="700" text-anchor="middle">28 × 28</text>
+</g>
+<g id="oeck">
+<rect x="2" y="230" width="6" height="84" rx="3" fill="#04766d"/>
+<text x="32" y="268" font-size="27" fill="#04766d" font-weight="700" text-anchor="start">OECK</text>
+<text x="32" y="301" font-size="21" fill="#455e74" font-weight="400" text-anchor="start" class="mono">raw</text>
+<rect x="255" y="233" width="24" height="24" rx="4" fill="#04766d" opacity="0.27"/>
+<rect x="282" y="233" width="24" height="24" rx="4" fill="#04766d" opacity="0.49"/>
+<rect x="309" y="233" width="24" height="24" rx="4" fill="#04766d" opacity="0.76"/>
+<rect x="255" y="260" width="24" height="24" rx="4" fill="#04766d" opacity="0.39"/>
+<rect x="282" y="260" width="24" height="24" rx="4" fill="#04766d" opacity="0.68"/>
+<rect x="309" y="260" width="24" height="24" rx="4" fill="#04766d" opacity="1"/>
+<rect x="255" y="287" width="24" height="24" rx="4" fill="#04766d" opacity="0.2"/>
+<rect x="282" y="287" width="24" height="24" rx="4" fill="#04766d" opacity="0.48"/>
+<rect x="309" y="287" width="24" height="24" rx="4" fill="#04766d" opacity="0.59"/>
+<text x="358" y="267" font-size="25" fill="#142d45" font-weight="600" text-anchor="start">Keep all 9 positions</text>
+<text x="358" y="301" font-size="22" fill="#455e74" font-weight="400" text-anchor="start">256 × 256 values</text>
+<path d="M600 272 h32 m-10 -10 l10 10 -10 10" fill="none" stroke="#8298ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M973 272 h32 m-10 -10 l10 10 -10 10" fill="none" stroke="#8298ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="656" y="222" width="126" height="100" rx="9" fill="#dbf4f0"/>
+<rect x="698" y="256" width="42" height="32" rx="5" fill="#04766d"/>
+<text x="677" y="247" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−11</text>
+<text x="719" y="247" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−9</text>
+<text x="761" y="247" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−12</text>
+<text x="677" y="279" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−9</text>
+<text x="719" y="279" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">82</text>
+<text x="761" y="279" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−10</text>
+<text x="677" y="311" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−10</text>
+<text x="719" y="311" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−9</text>
+<text x="761" y="311" font-size="21" fill="#04766d" font-weight="500" text-anchor="middle">−11</text>
+<text x="802" y="267" font-size="25" fill="#142d45" font-weight="600" text-anchor="start">Measured</text>
+<text x="802" y="301" font-size="22" fill="#455e74" font-weight="400" text-anchor="start">0.05 V</text>
+<text x="1092" y="284" font-size="37" fill="#04766d" font-weight="700" text-anchor="middle">85 × 85</text>
+</g>
+</svg>

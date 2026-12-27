@@ -1,12 +1,24 @@
-# PhotosistorsNetwork
+<h1 align="center">PhotosistorsNetwork</h1>
 
-<p align="right"><strong>中文</strong> | <a href="README_EN.md">English</a></p>
+<p align="center">UC Merced 遥感场景分类，支持 OECK 实测卷积核与传统器件对照</p>
 
-用于运行可复现图像分类流程的软件。
+<p align="center">
+  <a href="README_EN.md">English</a>&emsp;
+  <a href="#安装">安装</a>&emsp;
+  <a href="#fig5">Fig. 5 示例</a>&emsp;
+  <a href="#validation">数值核验</a>&emsp;
+  <a href="#使用">训练与可视化</a>&emsp;
+  <a href="#许可">许可</a>
+</p>
 
-> 本页仅说明公开的软件接口和运行方法。
+<p align="center">
+  <img src="docs/assets/fig5-inputs-zh.svg" width="100%" alt="传统组先平均再卷积，输出 28 × 28。OECK 直接对九个位置加权，输出 85 × 85。">
+  <br>
+  <sub>UC Merced 评估示例。图中尺寸取决于示例采样参数，原实验的面积平均设置尚未核实。</sub>
+</p>
 
-## 功能
+<details>
+<summary><strong>查看模型支持与完整软件流程</strong></summary>
 
 - 四种前端模式：`device`、`laplacian`、`learnable`、`none`
 - 五种分类骨干：`resnet18`、`mobilenet_v2`、`densenet121`、`vit`、`swin`
@@ -15,32 +27,11 @@
 - 分类指标、混淆矩阵、训练曲线和 Grad-CAM 可视化
 - 当前格式与历史 `state_dict` checkpoint 兼容
 
-## 软件流程
-
 <p align="center">
   <img src="docs/assets/system-overview.svg" alt="图像分类软件流程" width="100%">
 </p>
 
-## 算子接口
-
-对于固定的 3×3 矩阵 \(K\) 和灰度输入 \(X\)，前端计算
-
-$$
-Y_{b,1,u,v}=\sum_{i=0}^{2}\sum_{j=0}^{2}
-K_{ij}X_{b,1,su+i,sv+j},
-\qquad s=3.
-$$
-
-新建卷积前端均为 1→1 通道、kernel size 3、stride 3、无 padding、无 bias。`device` 使用固定的实测权重。加载旧权重时保留其中已有的冻结偏置。
-
-| 模式 | 前端 | 参数状态 |
-|---|---|---|
-| `device` | 预设固定 3×3 核 | 冻结 |
-| `laplacian` | 固定 Laplacian 3×3 核 | 冻结 |
-| `learnable` | 随机初始化 3×3 卷积 | 可训练 |
-| `none` | 无前端 | 不适用 |
-
-前端作为额外模块置于分类骨干之前；骨干输入层另行适配为单通道输入。
+</details>
 
 ## 安装
 
@@ -68,18 +59,27 @@ data/raw/UCMerced_LandUse/Images/
 
 加载器会检查类别目录与软件配置是否一致；其他位置可通过 `--data-root` 指定。第三方数据来源与使用条款见 [`data/raw/UCMerced_LandUse/readme.txt`](data/raw/UCMerced_LandUse/readme.txt)。
 
+<a name="fig5"></a>
+
 ## Fig. 5 的 UC Merced 面积平均示例
 
 本节对应 Fig. 5D–G、S34 中的 UC Merced 示例和 S35。Fig. 5B、C 使用 Chikusei 数据，另行处理。
 
-**验证范围**　`laplacian` 仅表示标准八邻域卷积核。论文描述的传统器件组在卷积前还需对每个器件覆盖区域内的光强取面积平均。旧 CNN 代码中，两组经同一个原图加载器直接进入卷积。现有存档缺少原面积平均脚本、参数和浮点读数图或特征图。以下实现展示可检查的离线处理流程，不能据此认定已复现原论文的采样参数或分类结果。
+传统器件先对每个器件覆盖区域的光强取平均，再用 `laplacian` 对相邻读数卷积。OECK 通过 `device` 直接对九个位置的光强加权。
+
+> [!IMPORTANT]
+> `laplacian` 只指定卷积核。旧 CNN 代码让两组共用原图加载器。由于缺少原面积平均脚本、采样参数和浮点读数或特征图，下面的流程只能验证示例的计算，尚不能确认论文原始参数或分类结果。
 
 ### 1. 生成传统组读数图
 
 在仓库根目录执行。输出目录须为空或尚未创建。处理后的文件保留类别和样本名，`manifest.jsonl` 逐图对应原路径和输出路径。`preprocessing_metadata.json` 记录生成命令、顺序、采样参数、格式和数值范围。
 
 ```powershell
-python scripts/prepare_conventional.py --input-root data/raw/UCMerced_LandUse/Images --output-root data/processed/UCMerced_conventional/Images --window 3x3 --stride 3x3 --start 0x0 --resize 256x256 --edge-policy drop --output-format tiff
+python scripts/prepare_conventional.py `
+  --input-root data/raw/UCMerced_LandUse/Images `
+  --output-root data/processed/UCMerced_conventional/Images `
+  --window 3x3 --stride 3x3 --start 0x0 `
+  --resize 256x256 --edge-policy drop --output-format tiff
 ```
 
 每张图从左上角 `(0,0)` 开始，窗口为 3×3，面积平均步长为 3×3，丢弃右侧和底部不完整的窗口。两组随后各自在输入网格上做 3×3、步长 3、无补边卷积。面积平均步长和卷积步长是两个独立参数。
@@ -95,13 +95,36 @@ python scripts/prepare_conventional.py --input-root data/raw/UCMerced_LandUse/Im
 
 ### 2. 分别检查两组前向计算
 
-```powershell
-python scripts/train.py --backbones resnet18 mobilenet_v2 --kernels laplacian --data-root data/processed/UCMerced_conventional/Images --input-type area_averaged --experiment-name Fig5_conventional --device cpu --seed 42 --smoke-test
+**传统器件组使用已平均的读数图**
 
-python scripts/train.py --backbones resnet18 mobilenet_v2 densenet121 --kernels device --data-root data/raw/UCMerced_LandUse/Images --input-type raw --experiment-name Fig5_OECK --device cpu --seed 42 --smoke-test
+```powershell
+python scripts/train.py `
+  --backbones resnet18 mobilenet_v2 `
+  --kernels laplacian `
+  --data-root data/processed/UCMerced_conventional/Images `
+  --input-type area_averaged `
+  --experiment-name Fig5_conventional `
+  --device cpu --seed 42 --smoke-test
 ```
 
-每条命令只检查每个骨干的一个批次，不训练或评价准确率。当前 DenseNet121 的骨干输入至少需要 29×29。传统组示例产生 28×28，故仅检查 ResNet18 和 MobileNetV2。原 DenseNet121 的面积平均及尺寸处理记录缺失，未改动网络或步长来补足尺寸。
+**OECK 组使用原始图片**
+
+```powershell
+python scripts/train.py `
+  --backbones resnet18 mobilenet_v2 densenet121 `
+  --kernels device `
+  --data-root data/raw/UCMerced_LandUse/Images `
+  --input-type raw `
+  --experiment-name Fig5_OECK `
+  --device cpu --seed 42 --smoke-test
+```
+
+每条命令只对每个骨干执行一个批次的前向计算，跳过训练和准确率评估。
+
+> [!NOTE]
+> DenseNet121 的骨干输入至少需要 **29 × 29**。本例传统组输出 **28 × 28**，只检查 ResNet18 和 MobileNetV2。原 DenseNet121 的采样和尺寸记录缺失，网络结构和卷积步长保持不变。
+
+<a name="validation"></a>
 
 ### 3. 核对示例的样本和数值
 
@@ -125,14 +148,25 @@ python -m scripts.verify_fig5 --seed 42 --output-dir experiments/Fig5_check
 以下为本次 CPU 复核命令，需在本地提供可信存档及 `models/best_<backbone>_<kernel>.pth`。旧权重和实验记录未随仓库分发。请使用新输出目录。
 
 ```powershell
-python -m scripts.replay_cnn --exp-dir scripts/experiments/LandUse_Classification_20250512_222511 --output-dir experiments/replay_20250512_222511 --seed 42 --batch-size 64
+python -m scripts.replay_cnn `
+  --exp-dir scripts/experiments/LandUse_Classification_20250512_222511 `
+  --output-dir experiments/replay_20250512_222511 --seed 42 --batch-size 64
 
-python -m scripts.replay_cnn --exp-dir scripts/experiments/LandUse_Classification_20250514_151230 --output-dir experiments/replay_20250514_151230 --seed 42 --batch-size 64
+python -m scripts.replay_cnn `
+  --exp-dir scripts/experiments/LandUse_Classification_20250514_151230 `
+  --output-dir experiments/replay_20250514_151230 --seed 42 --batch-size 64
 ```
 
-- 旧流程使用 60%/20%/20% 分层划分，划分种子为 42，批量大小为 64。旧日志中的 420 个测试文件名与顺序吻合。两份 CNN 训练记录各含每个组合 150 轮。现存训练脚本启用了预训练，但活动列表为其他骨干，无法确定原 CNN 的预训练开关、训练随机种子、完整启动命令及最佳轮次。`best_` 文件名本身不能证明按最佳验证指标保存。
-- 复核保留旧 `state_dict` 内的冻结偏置。两组均使用原图，旧 `laplacian` 标为 `direct_laplacian`。5 月 14 日的 6 份完整矩阵中有 5 份逐格吻合，包括全部 3 份直接 Laplacian 矩阵。ResNet18／OECK 有两个单元格各差 1。5 月 12 日只有汇总指标，6 个组合中有 4 个的四项指标全部吻合。ResNet18／OECK 正确数相差 1，MobileNetV2／直接 Laplacian 的精确率和 F1 有差异。
-- `replay.json` 对照存档计数及宏平均指标。逐图预测由本次复核重新生成。缺少历史逐图预测，无法定位具体变动样本或原因。Fig. 5E/F 的六类选取和百分比分母未记录，因此只导出完整 21 类计数，未推算六类百分比。
+旧流程使用 60%/20%/20% 分层划分，划分种子为 42，批量大小为 64。旧日志中的 420 个测试文件名与顺序吻合。两份 CNN 训练记录各含每个组合 150 轮。现存训练脚本启用了预训练，但活动列表为其他骨干，无法确定原 CNN 的预训练开关、训练随机种子、完整启动命令及最佳轮次。`best_` 文件名本身不能证明按最佳验证指标保存。
+
+复核保留旧 `state_dict` 中的冻结偏置。两组均使用原图，旧 Laplacian 标为 `direct_laplacian`。
+
+| 存档 | 可比记录 | 核对结果 |
+|---|---|---|
+| 2025-05-12 | 汇总指标 | 6 个组合中 4 个的四项指标均一致。ResNet18／OECK 正确数相差 1，MobileNetV2／直接 Laplacian 的精确率及 F1 有差异。 |
+| 2025-05-14 | 完整混淆矩阵 | 6 份中 5 份逐格一致，包含全部 3 份直接 Laplacian 矩阵。ResNet18／OECK 有两个单元格各差 1。 |
+
+`replay.json` 对照存档计数及宏平均指标。逐图预测由本次复核重新生成。缺少历史逐图预测，无法定位具体变动样本或原因。Fig. 5E/F 的六类选取和百分比分母未记录，因此只导出完整 21 类计数，未推算六类百分比。
 
 ### 5. 新训练和可视化
 
@@ -141,7 +175,11 @@ python -m scripts.replay_cnn --exp-dir scripts/experiments/LandUse_Classificatio
 将下列实验目录替换为新训练生成的目录。可视化核对检查点中的输入、预处理参数和划分，直接使用测试张量，写入新的 `visualizations/<时间戳>/`。旧裸权重只接受原图，缺少划分种子时默认 42，可用 `--seed` 指定。
 
 ```powershell
-python -m scripts.visualize --exp-dir experiments/Fig5_conventional_YYYYMMDD_HHMMSS --backbone resnet18 --kernel laplacian --data-root data/processed/UCMerced_conventional/Images --input-type area_averaged --max-samples 100
+python -m scripts.visualize `
+  --exp-dir experiments/Fig5_conventional_YYYYMMDD_HHMMSS `
+  --backbone resnet18 --kernel laplacian `
+  --data-root data/processed/UCMerced_conventional/Images `
+  --input-type area_averaged --max-samples 100
 ```
 
 ## 使用
@@ -180,6 +218,27 @@ python -m scripts.visualize `
 ```
 
 完整参数见 `python -m scripts.train --help` 和 `python -m scripts.visualize --help`。
+
+## 算子接口
+
+对于固定的 3×3 矩阵 \(K\) 和灰度输入 \(X\)，前端计算
+
+$
+Y_{b,1,u,v}=\sum_{i=0}^{2}\sum_{j=0}^{2}
+K_{ij}X_{b,1,su+i,sv+j},
+\qquad s=3.
+$
+
+新建卷积前端均为 1→1 通道、kernel size 3、stride 3、无 padding、无 bias。`device` 使用固定的实测权重。加载旧权重时保留其中已有的冻结偏置。
+
+| 模式 | 前端 | 参数状态 |
+|---|---|---|
+| `device` | [0.05 V 实测 3×3 核](data/Phototransistor.csv) | 冻结 |
+| `laplacian` | 固定 Laplacian 3×3 核 | 冻结 |
+| `learnable` | 随机初始化 3×3 卷积 | 可训练 |
+| `none` | 无前端 | 不适用 |
+
+卷积前端位于分类骨干之前。骨干输入层单独适配为单通道输入。
 
 ## 输出与复现
 
