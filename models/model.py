@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -109,6 +108,9 @@ class CustomCNN(nn.Module):
         return nn.Conv2d(1, 1, kernel_size=3, stride=3, bias=False)
 
     def _init_backbone(self, name, pretrained):
+        if name in ("vit", "swin"):
+            import timm
+
         if name == "resnet18":
             model = models.resnet18(
                 weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None

@@ -28,7 +28,7 @@ from config import (
     SUPPORTED_KERNEL_NAMES,
 )
 from data import SUPPORTED_INPUT_TYPES, prepare_data_loaders
-from data.dataloader import split_paths
+from data.dataloader import DeviceAreaMean, split_paths
 from models import SUPPORTED_BACKBONES, CustomCNN, load_model_checkpoint
 from trainer import AdvancedTrainer, ExperimentLogger
 from visusalizatio import ResultVisualizer
@@ -53,6 +53,8 @@ def parse_args(argv=None):
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--training-seed", type=int,
+                        help="Initialization, augmentation and shuffle seed. Defaults to --seed.")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATASET_ROOT)
     parser.add_argument(
         "--input-type",
@@ -60,7 +62,8 @@ def parse_args(argv=None):
         default="raw",
         help=(
             "Input representation. 'area_averaged' expects float32 TIFF or NPY files "
-            "from prepare_conventional.py."
+            "from prepare_conventional.py. 'online_average' averages 3x3 blocks "
+            "of the same transformed raw tensors used by OECK."
         ),
     )
     parser.add_argument(
@@ -83,8 +86,12 @@ def parse_args(argv=None):
         help="Validate data/model combinations with one forward pass and skip training.",
     )
     args = parser.parse_args(argv)
+    if args.training_seed is None:
+        args.training_seed = args.seed
     if args.input_type == "area_averaged" and "device" in args.kernels:
         parser.error("The OECK device kernel requires --input-type raw. Run the groups separately.")
+    if args.input_type == "online_average" and args.kernels != ["laplacian"]:
+        parser.error("Use --kernels laplacian alone for --input-type online_average.")
     if len(set(args.backbones)) != len(args.backbones) or len(set(args.kernels)) != len(args.kernels):
         parser.error("Choose each backbone and kernel only once to keep separate checkpoints.")
     args.command = subprocess.list2cmdline(
@@ -149,6 +156,10 @@ def experiment_config(args, device):
         isinstance(preprocessing_metadata, dict) and preprocessing_metadata.get("area_average")
     ):
         raise ValueError(f"Training requires area-average settings in {preprocessing_metadata_path}")
+    if args.input_type == "online_average":
+        if preprocessing_metadata is not None:
+            raise ValueError("Online averaging requires raw inputs")
+        preprocessing_metadata = DeviceAreaMean.metadata()
     return {
         "backbones": list(args.backbones),
         "kernels": list(args.kernels),
@@ -157,6 +168,7 @@ def experiment_config(args, device):
         "batch_size": args.batch_size,
         "num_workers": args.num_workers,
         "seed": args.seed,
+        "training_seed": args.training_seed,
         "data_root": str(Path(args.data_root).expanduser().resolve()),
         "input_type": args.input_type,
         "input_value_scale": args.input_value_scale,
@@ -197,13 +209,14 @@ def run_smoke_test(args, device):
     smoke_batch_size = min(args.batch_size, 2)
     for backbone in args.backbones:
         for kernel_name in args.kernels:
-            set_global_seed(args.seed)
+            set_global_seed(args.training_seed)
             loaders = prepare_data_loaders(
                 backbone,
                 data_root=args.data_root,
                 batch_size=smoke_batch_size,
                 num_workers=args.num_workers,
                 seed=args.seed,
+                training_seed=args.training_seed,
                 expected_classes=CLASS_NAMES,
                 input_type=args.input_type,
                 input_value_scale=args.input_value_scale,
@@ -230,7 +243,7 @@ def run_smoke_test(args, device):
 def main(argv=None):
     args = parse_args(argv)
     device = resolve_device(args.device)
-    set_global_seed(args.seed)
+    set_global_seed(args.training_seed)
 
     if args.smoke_test:
         return run_smoke_test(args, device)
@@ -251,7 +264,7 @@ def main(argv=None):
         for backbone in args.backbones:
             for kernel_name in args.kernels:
                 try:
-                    set_global_seed(args.seed)
+                    set_global_seed(args.training_seed)
                     logging.info("Start training: backbone=%s kernel=%s", backbone, kernel_name)
                     loaders = prepare_data_loaders(
                         backbone,
@@ -259,6 +272,7 @@ def main(argv=None):
                         batch_size=args.batch_size,
                         num_workers=args.num_workers,
                         seed=args.seed,
+                        training_seed=args.training_seed,
                         expected_classes=CLASS_NAMES,
                         input_type=args.input_type,
                         input_value_scale=args.input_value_scale,
@@ -318,6 +332,7 @@ def main(argv=None):
                             "Backbone": backbone,
                             "ConvKernel": kernel_name,
                             "Seed": args.seed,
+                            "Training_Seed": args.training_seed,
                             "Best_Epoch": training_result["best_epoch"],
                             "Best_Val_Accuracy": training_result["best_val_acc"] / 100.0,
                             "Accuracy": metrics["accuracy"],

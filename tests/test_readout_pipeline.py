@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 
 from data import prepare_data_loaders
-from data.dataloader import split_paths
+from data.dataloader import DeviceAreaMean, split_paths
 from scripts.prepare_conventional import main as prepare
 from scripts.visualize import load_trained_model
 from visusalizatio import VisualizationHelper
@@ -81,6 +81,29 @@ class ReadoutPipelineTests(unittest.TestCase):
                 patch("scripts.visualize.load_model_checkpoint", return_value={"legacy_checkpoint": True}):
             with self.assertRaisesRegex(ValueError, "Legacy checkpoints"):
                 load_trained_model(self.root, "resnet18", "laplacian", "cpu", "area_averaged")
+
+    def test_online_average_visualization_requires_matching_checkpoint_metadata(self):
+        payload = {
+            "config": {
+                "input_type": "online_average",
+                "input_value_scale": 255,
+                "input_preprocessing_metadata": DeviceAreaMean.metadata(),
+            }
+        }
+        args = (self.root, "resnet18", "laplacian", "cpu")
+        with patch("scripts.visualize.CustomCNN", return_value=torch.nn.Module()), \
+                patch("scripts.visualize.load_model_checkpoint", return_value=payload):
+            restored = load_trained_model(
+                *args,
+                "online_average",
+                255,
+                DeviceAreaMean.metadata(),
+            )
+            self.assertEqual(restored.split_seed, 42)
+            bad = DeviceAreaMean.metadata()
+            bad["area_average"]["stride"] = [2, 2]
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                load_trained_model(*args, "online_average", 255, bad)
 
     def test_visualization_uses_actual_float_test_tensor(self):
         model = torch.nn.Module()

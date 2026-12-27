@@ -12,7 +12,30 @@ from torchvision import datasets, transforms
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET_ROOT = PROJECT_ROOT / "data" / "raw" / "UCMerced_LandUse" / "Images"
-SUPPORTED_INPUT_TYPES = ("raw", "area_averaged")
+SUPPORTED_INPUT_TYPES = ("raw", "area_averaged", "online_average")
+
+
+class DeviceAreaMean:
+    """Mean of complete 3x3 patches, after the same raw transforms as OECK."""
+
+    size = 3
+
+    @classmethod
+    def metadata(cls):
+        """Return an independent description for training and checkpoint validation."""
+        return {
+            "processing_order": ["raw_transforms", "area_average"],
+            "value_scale": "float32 in [0, 1] after ToTensor and grayscale",
+            "area_average": {
+                "window": [cls.size, cls.size], "stride": [cls.size, cls.size],
+                "start_yx": [0, 0], "edge_policy": "drop",
+            },
+        }
+
+    def __call__(self, image):
+        if image.ndim != 3 or image.shape[0] != 1 or min(image.shape[-2:]) < self.size:
+            raise ValueError("Expected a grayscale tensor with at least one full 3x3 patch")
+        return torch.nn.functional.avg_pool2d(image, kernel_size=self.size, stride=self.size, padding=0)
 
 
 class ApplyTransformDataset(torch.utils.data.Dataset):
@@ -110,13 +133,14 @@ def prepare_data_loaders(
     expected_classes=None,
     input_type="raw",
     input_value_scale=255.0,
+    training_seed=None,
 ):
     """Build deterministic, stratified train/validation/test data loaders.
 
     ``raw`` follows the historical image pipeline. ``area_averaged`` expects
     images produced by :mod:`scripts.prepare_conventional` and deliberately
-    preserves their spatial grid. It does not perform area averaging itself,
-    which prevents an already processed input from being averaged twice.
+    preserves their spatial grid. For a matched-input comparison only,
+    ``online_average`` averages raw tensors after the common transforms.
     """
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
@@ -132,7 +156,7 @@ def prepare_data_loaders(
         raise ValueError("input_value_scale must be a positive finite number") from exc
     if not np.isfinite(input_value_scale) or input_value_scale <= 0:
         raise ValueError("input_value_scale must be a positive finite number")
-    if input_type == "raw" and input_value_scale != 255:
+    if input_type != "area_averaged" and input_value_scale != 255:
         raise ValueError("Raw uint8 images use a fixed scale of 255. Only readout scale is configurable.")
 
     dataset_root = Path(data_root or DEFAULT_DATASET_ROOT).expanduser().resolve()
@@ -143,10 +167,10 @@ def prepare_data_loaders(
         )
 
     metadata_path = dataset_root / "preprocessing_metadata.json"
-    if input_type == "raw" and metadata_path.is_file():
+    if input_type != "area_averaged" and metadata_path.is_file():
         raise ValueError("Processed readouts require --input-type area_averaged. Check --data-root.")
     base_size = 224 if any(name in backbone_name.lower() for name in ("vit", "swin")) else 256
-    if input_type == "raw":
+    if input_type in ("raw", "online_average"):
         full_dataset = datasets.ImageFolder(root=dataset_root, loader=_load_raw_image)
         train_transform = transforms.Compose(
             [
@@ -166,6 +190,9 @@ def prepare_data_loaders(
                 transforms.Grayscale(num_output_channels=1),
             ]
         )
+        if input_type == "online_average":
+            train_transform.transforms.append(DeviceAreaMean())
+            evaluation_transform.transforms.append(DeviceAreaMean())
     else:
         # Area-averaged inputs are float32 values in the source grayscale
         # scale. ToTensor preserves float values, so scale explicitly to the
@@ -253,7 +280,7 @@ def prepare_data_loaders(
         "train": DataLoader(
             datasets_by_split["train"],
             shuffle=True,
-            generator=_generator(seed),
+            generator=_generator(seed if training_seed is None else training_seed),
             **common_options,
         ),
         "val": DataLoader(

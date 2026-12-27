@@ -19,7 +19,7 @@ from config import (
     SUPPORTED_KERNEL_NAMES,
 )
 from data import SUPPORTED_INPUT_TYPES, prepare_data_loaders
-from data.dataloader import split_paths
+from data.dataloader import DeviceAreaMean, split_paths
 from models import SUPPORTED_BACKBONES, CustomCNN, load_model_checkpoint
 from visusalizatio import VisualizationHelper
 
@@ -118,7 +118,7 @@ def load_trained_model(
     model.saved_split_paths = payload.get("config", {}).get("split_paths")
     if payload.get("class_names") and tuple(payload["class_names"]) != tuple(CLASS_NAMES):
         raise ValueError("Checkpoint class order differs from config.CLASS_NAMES")
-    if expected_input_type == "area_averaged" and kernel_name == "device":
+    if expected_input_type != "raw" and kernel_name == "device":
         raise ValueError("The OECK device kernel requires raw images")
     if payload.get("legacy_checkpoint") and expected_input_type != "raw":
         raise ValueError("Legacy checkpoints lack preprocessing records and require raw images")
@@ -147,18 +147,15 @@ def load_trained_model(
                 f"Checkpoint input_value_scale is {saved_value_scale}, but --input-value-scale "
                 f"is {expected_input_value_scale}"
             )
-        if expected_input_type == "area_averaged" and not saved_input_type:
+        if expected_input_type != "raw" and not saved_input_type:
             raise ValueError(
                 "The checkpoint has no input_type metadata. Refusing to visualize "
                 "an area-averaged input with an unverified checkpoint."
             )
         saved_metadata = payload.get("config", {}).get("input_preprocessing_metadata")
-        if expected_input_type == "area_averaged":
+        if expected_input_type != "raw":
             if not expected_preprocessing_metadata:
-                raise ValueError(
-                    "Area-averaged visualization requires preprocessing_metadata.json "
-                    "under --data-root"
-                )
+                raise ValueError("Preprocessing metadata is required for this input representation")
             if _preprocessing_signature(saved_metadata) != _preprocessing_signature(
                 expected_preprocessing_metadata
             ):
@@ -183,6 +180,8 @@ def main(argv=None):
     if metadata_path.is_file():
         with metadata_path.open("r", encoding="utf-8") as metadata_file:
             preprocessing_metadata = json.load(metadata_file)
+    elif args.input_type == "online_average":
+        preprocessing_metadata = DeviceAreaMean.metadata()
     model = load_trained_model(
         exp_dir,
         args.backbone,

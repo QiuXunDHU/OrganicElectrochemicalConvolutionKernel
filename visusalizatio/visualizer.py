@@ -13,7 +13,7 @@ import pandas as pd
 import os
 from pathlib import Path
 from config import CLASS_NAMES, DEVICE
-from data.dataloader import evaluation_geometry
+from data.dataloader import DeviceAreaMean, evaluation_geometry
 import numpy as np
 
 
@@ -23,6 +23,7 @@ def prediction_table(paths, labels, predictions, backbone, kernel_name, input_ty
         raise ValueError("Each prediction must correspond to exactly one test sample")
     group = {
         ("area_averaged", "laplacian"): "conventional",
+        ("online_average", "laplacian"): "matched_conventional",
         ("raw", "device"): "OECK",
         ("raw", "laplacian"): "direct_laplacian",
     }.get((input_type, kernel_name), kernel_name)
@@ -349,7 +350,9 @@ class VisualizationHelper:
                     raise ValueError("Test sample does not match its source label")
                 input_tensor = sample.unsqueeze(0).to(self.device)
                 image = self.test_loader.dataset.subset.dataset.loader(img_path)
-                if image.mode == "F":
+                if image.mode == "F" or any(
+                    isinstance(t, DeviceAreaMean) for t in self.test_loader.dataset.transform.transforms
+                ):
                     aligned = transforms.functional.to_pil_image(sample.clamp(0, 1)).convert("RGB")
                     rgb_img = aligned
                 else:
