@@ -13,11 +13,34 @@ import pandas as pd
 import os
 from pathlib import Path
 from config import CLASS_NAMES, DEVICE
+from data.dataloader import evaluation_geometry
 import numpy as np
+
+
+def prediction_table(paths, labels, predictions, backbone, kernel_name, input_type, class_names=CLASS_NAMES):
+    """Build one row per test example in deterministic evaluation order."""
+    if len(paths) != len(labels) or len(paths) != len(predictions) or len(set(paths)) != len(paths):
+        raise ValueError("Each prediction must correspond to exactly one test sample")
+    group = {
+        ("area_averaged", "laplacian"): "conventional",
+        ("raw", "device"): "OECK",
+        ("raw", "laplacian"): "direct_laplacian",
+    }.get((input_type, kernel_name), kernel_name)
+    return pd.DataFrame({
+        "sample": paths,
+        "true_class": [class_names[i] for i in labels],
+        "predicted_class": [class_names[i] for i in predictions],
+        "model": backbone,
+        "group": group,
+        "kernel": kernel_name,
+        "input_type": input_type,
+    })
+
 
 class ResultVisualizer:
     @staticmethod
-    def analyze(model, loader, class_names=CLASS_NAMES, save_path=None, device=None):
+    def analyze(model, loader, class_names=CLASS_NAMES, save_path=None, device=None,
+                sample_paths=None, kernel_name=None, input_type=None):
         model.eval()
         evaluation_device = torch.device(device) if device is not None else next(model.parameters()).device
         all_preds = []
@@ -67,6 +90,15 @@ class ResultVisualizer:
                 columns=pd.Index(class_names, name='Predicted')
             )
             cm_df.to_csv(csv_path)
+            if sample_paths is not None:
+                predictions = prediction_table(
+                    sample_paths, all_labels, all_preds, model.backbone_name,
+                    kernel_name, input_type, class_names,
+                )
+                predictions.to_csv(
+                    csv_dir / f"predictions_{model.backbone_name}_{kernel_name}.csv",
+                    index=False,
+                )
         plt.close()
 
         return {
@@ -155,9 +187,9 @@ class VisualizationHelper:
         self.max_samples = max_samples  # 新增参数定义
         self.sample_counter = 0
 
-        # 创建保存目录
-        self.save_dir = self.exp_dir / 'visualizations'
-        (self.save_dir).mkdir(parents=True, exist_ok=True)
+        # Preserve previous visualizations, including those in legacy archives.
+        self.save_dir = self.exp_dir / 'visualizations' / datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        self.save_dir.mkdir(parents=True, exist_ok=False)
 
         # 获取原始数据集样本路径
         self.test_samples = self._get_test_samples()
@@ -226,26 +258,6 @@ class VisualizationHelper:
         if target_layer is None:
             raise ValueError(f"No Conv2d layer found in {self.model.backbone_name} backbone")
         return target_layer
-
-    def _apply_transforms(self, image):
-        """改进的图像转换方法"""
-        try:
-            # 如果已经是PIL图像则直接使用
-            if not isinstance(image, Image.Image):
-                image = Image.fromarray(image.astype('uint8'))
-
-            # 增加尺寸校验
-            if image.size[0] < 32 or image.size[1] < 32:
-                image = image.resize((256, 256))
-
-            transform = transforms.Compose([
-                transforms.ToTensor(),
-                transforms.Grayscale(num_output_channels=1)
-            ])
-            return transform(image).unsqueeze(0).to(self.device)
-        except Exception as e:
-            print(f"Transform error: {str(e)}")
-            return torch.zeros(1, 1, 256, 256).to(self.device)
 
     def _save_image(self, tensor, filename, colormap='viridis'):
         """保存张量为图像"""
@@ -327,34 +339,32 @@ class VisualizationHelper:
                 break
 
             try:
-                file_stem = Path(img_path).stem
-                sample_dir = self.save_dir / file_stem
-                sample_dir.mkdir(parents=True, exist_ok=True)
+                sample_dir = self.save_dir / self.class_names[label] / Path(img_path).stem
+                sample_dir.mkdir(parents=True, exist_ok=False)
 
-                with Image.open(img_path) as img:
-                    # 处理基础图像
-                    rgb_img = img.convert('RGB')
-                    input_tensor = self._apply_transforms(rgb_img)
-                    target_size = (input_tensor.shape[3], input_tensor.shape[2])
-
-                    # 保存基础图像
-                    self._save_basic_images(rgb_img, target_size, sample_dir)
-
-                    # 边缘增强可视化
-                    if self.model.initial_conv is not None:
-                        self._visualize_initial_conv_edges(
-                            input_tensor,
-                            sample_dir / 'initial_conv_edge.png'
-                        )
-
-                    # Grad-CAM可视化；未指定目标类时使用模型预测类
-                    cam, pred_class = self._compute_gradcam(input_tensor)
-                    if cam is not None:
-                        self._save_gradcam_results(
-                            cam,
-                            rgb_img.resize(target_size),
-                            sample_dir
-                        )
+                # Use exactly the test-set tensor for inference. Only the display
+                # copy may be quantized, particularly for fractional TIFF values.
+                sample, sample_label = self.test_loader.dataset[idx]
+                if sample_label != label:
+                    raise ValueError("Test sample does not match its source label")
+                input_tensor = sample.unsqueeze(0).to(self.device)
+                image = self.test_loader.dataset.subset.dataset.loader(img_path)
+                if image.mode == "F":
+                    aligned = transforms.functional.to_pil_image(sample.clamp(0, 1)).convert("RGB")
+                    rgb_img = aligned
+                else:
+                    rgb_img = image.convert("RGB")
+                    aligned = evaluation_geometry(sample.shape[-1])(rgb_img)
+                self._save_basic_images(rgb_img, aligned, sample_dir)
+                if self.model.initial_conv is not None:
+                    self._visualize_initial_conv_edges(
+                        input_tensor,
+                        sample_dir / 'initial_conv_edge.png'
+                    )
+                cam, pred_class = self._compute_gradcam(input_tensor)
+                if cam is None:
+                    raise RuntimeError("Grad-CAM did not produce an activation map")
+                self._save_gradcam_results(cam, aligned, sample_dir)
 
                 # 记录元数据
                 metadata.append(self._create_metadata_entry(
@@ -368,11 +378,14 @@ class VisualizationHelper:
                 continue
 
         self._save_metadata_and_errors(metadata, error_log)
+        if error_log:
+            raise RuntimeError(f"{len(error_log)} visualization errors, see {self.save_dir / 'processing_errors.log'}")
+        print(f"Saved {len(metadata)} visualizations to {self.save_dir}")
 
     def _visualize_initial_conv_edges(self, input_tensor, save_path):
         """优化后的Initial Conv边缘增强可视化"""
         try:
-            with torch.no_grad(), torch.cuda.amp.autocast():
+            with torch.no_grad():
                 # 前向传播获取激活
                 activation = self.model.initial_conv(input_tensor)
 
@@ -408,10 +421,9 @@ class VisualizationHelper:
                 plt.close()
 
         except RuntimeError as e:
-            print(f"Edge visualization failed: {str(e)}")
-            traceback.print_exc()
+            raise RuntimeError("Edge visualization failed") from e
 
-    def _save_basic_images(self, rgb_img, target_size, sample_dir):
+    def _save_basic_images(self, rgb_img, resized_rgb, sample_dir):
         """保存基础图像（RGB/灰度）"""
         try:
             # 保存原始尺寸
@@ -419,12 +431,11 @@ class VisualizationHelper:
             rgb_img.convert('L').save(sample_dir / 'original_gray.jpg', quality=95)
 
             # 保存调整尺寸
-            resized_rgb = rgb_img.resize(target_size, Image.LANCZOS)
             resized_rgb.save(sample_dir / 'resized_rgb.jpg', optimize=True, quality=85)
             resized_rgb.convert('L').save(sample_dir / 'resized_gray.jpg', quality=85)
 
         except OSError as e:
-            print(f"Image saving error: {str(e)}")
+            raise OSError(f"Failed to save input images to {sample_dir}") from e
 
     def _save_gradcam_results(self, cam, rgb_img, sample_dir):
         """保存Grad-CAM结果"""
@@ -448,7 +459,7 @@ class VisualizationHelper:
                 subsampling=0
             )
         except Exception as e:
-            print(f"Grad-CAM saving failed: {str(e)}")
+            raise RuntimeError(f"Failed to save Grad-CAM to {sample_dir}") from e
 
     def _create_metadata_entry(self, img_path, sample_dir, label, pred_class, input_tensor):
         return {

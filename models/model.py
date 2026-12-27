@@ -179,6 +179,14 @@ class CustomCNN(nn.Module):
         if self.initial_conv is not None:
             inputs = self.initial_conv(inputs)
 
+        # The stem rounds up twice, then three transition pools halve the grid.
+        if self.backbone_name == "densenet121" and min(inputs.shape[-2:]) < 29:
+            raise ValueError(
+                f"DenseNet121 requires at least 29x29 after the front end, got "
+                f"{inputs.shape[-2]}x{inputs.shape[-1]}. Check the original sampling "
+                "and resize settings before using this backbone."
+            )
+
         if self.backbone_name in ("vit", "swin"):
             inputs = F.interpolate(
                 inputs,
@@ -201,10 +209,7 @@ def load_model_checkpoint(model, checkpoint_path, map_location="cpu", strict=Tru
     if not path.is_file():
         raise FileNotFoundError(f"Model checkpoint does not exist: {path}")
 
-    try:
-        payload = torch.load(path, map_location=map_location, weights_only=False)
-    except TypeError:  # PyTorch versions before the weights_only argument.
-        payload = torch.load(path, map_location=map_location)
+    payload = torch.load(path, map_location=map_location, weights_only=True)
 
     if isinstance(payload, dict) and "model_state_dict" in payload:
         state_dict = payload["model_state_dict"]
@@ -218,11 +223,20 @@ def load_model_checkpoint(model, checkpoint_path, map_location="cpu", strict=Tru
             f"Unsupported checkpoint format in {path}; expected a metadata checkpoint or state_dict"
         )
 
-    model_keys = model.state_dict().keys()
     adapted_keys = []
-    if payload.get("legacy_checkpoint") and "initial_conv.bias" in state_dict and "initial_conv.bias" not in model_keys:
-        state_dict = dict(state_dict)
-        state_dict.pop("initial_conv.bias")
+    if state_dict and all(key.startswith("module.") for key in state_dict):
+        state_dict = {key.removeprefix("module."): value for key, value in state_dict.items()}
+        adapted_keys.append("module. prefix")
+    if payload.get("legacy_checkpoint") and "initial_conv.bias" in state_dict:
+        # The archived front ends had a frozen, nonzero bias. Dropping it
+        # changes predictions. Fresh models keep their bias-free definition.
+        layer = getattr(model, "initial_conv", None)
+        if not isinstance(layer, nn.Conv2d):
+            raise ValueError("This legacy checkpoint needs a convolutional front end")
+        bias = state_dict["initial_conv.bias"]
+        if bias.shape != (layer.out_channels,) or not torch.isfinite(bias).all():
+            raise ValueError(f"Invalid legacy front-end bias in {path}")
+        layer.bias = nn.Parameter(layer.weight.new_zeros(layer.out_channels), requires_grad=False)
         adapted_keys.append("initial_conv.bias")
     if adapted_keys:
         payload["adapted_legacy_keys"] = adapted_keys

@@ -1,8 +1,10 @@
+import json
 import random
 from pathlib import Path
 
 import numpy as np
 import torch
+from PIL import Image
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
@@ -10,6 +12,7 @@ from torchvision import datasets, transforms
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET_ROOT = PROJECT_ROOT / "data" / "raw" / "UCMerced_LandUse" / "Images"
+SUPPORTED_INPUT_TYPES = ("raw", "area_averaged")
 
 
 class ApplyTransformDataset(torch.utils.data.Dataset):
@@ -54,6 +57,49 @@ def _validate_classes(actual_classes, expected_classes, dataset_root):
         )
 
 
+def _load_raw_image(path):
+    with Image.open(path) as image:
+        if image.mode == "F":
+            raise ValueError(f"Float readouts require --input-type area_averaged: {path}")
+        return image.convert("RGB")
+
+
+def _is_readout_file(path):
+    return Path(path).suffix.lower() in {".tiff", ".tif", ".npy"}
+
+
+def _load_image_preserving_mode(path):
+    """Avoid quantizing float32 readouts through ImageFolder's RGB conversion."""
+    if Path(path).suffix.lower() == ".npy":
+        array = np.load(path, allow_pickle=False)
+        if array.dtype != np.float32 or array.ndim != 2 or not array.size or not np.isfinite(array).all():
+            raise ValueError(f"Expected a finite 2-D float32 NPY readout at {path}")
+        return Image.fromarray(array)
+    with Image.open(path) as image:
+        if image.mode != "F" or image.format != "TIFF":
+            raise ValueError(f"Expected a float32 TIFF readout (mode F), got {image.mode} at {path}")
+        if not np.isfinite(np.asarray(image)).all():
+            raise ValueError(f"Non-finite TIFF readout at {path}")
+        return image.copy()
+
+
+def evaluation_geometry(base_size):
+    """Align raw RGB previews with the deterministic CNN/transformer evaluation crop."""
+    return transforms.Compose([transforms.Resize(base_size + 32), transforms.CenterCrop(base_size)])
+
+
+def split_paths(loaders):
+    """Relative image paths in subset order, before any training-time shuffle."""
+    result = {}
+    for split, loader in loaders.items():
+        subset = loader.dataset.subset
+        source = subset.dataset
+        result[split] = [
+            Path(source.samples[i][0]).relative_to(source.root).as_posix() for i in subset.indices
+        ]
+    return result
+
+
 def prepare_data_loaders(
     backbone_name,
     data_root=None,
@@ -62,12 +108,32 @@ def prepare_data_loaders(
     seed=42,
     pin_memory=None,
     expected_classes=None,
+    input_type="raw",
+    input_value_scale=255.0,
 ):
-    """Build deterministic, stratified train/validation/test data loaders."""
+    """Build deterministic, stratified train/validation/test data loaders.
+
+    ``raw`` follows the historical image pipeline. ``area_averaged`` expects
+    images produced by :mod:`scripts.prepare_conventional` and deliberately
+    preserves their spatial grid. It does not perform area averaging itself,
+    which prevents an already processed input from being averaged twice.
+    """
     if batch_size <= 0:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
     if num_workers < 0:
         raise ValueError(f"num_workers cannot be negative, got {num_workers}")
+    if input_type not in SUPPORTED_INPUT_TYPES:
+        raise ValueError(
+            f"input_type must be one of {SUPPORTED_INPUT_TYPES}, got {input_type!r}"
+        )
+    try:
+        input_value_scale = float(input_value_scale)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("input_value_scale must be a positive finite number") from exc
+    if not np.isfinite(input_value_scale) or input_value_scale <= 0:
+        raise ValueError("input_value_scale must be a positive finite number")
+    if input_type == "raw" and input_value_scale != 255:
+        raise ValueError("Raw uint8 images use a fixed scale of 255. Only readout scale is configurable.")
 
     dataset_root = Path(data_root or DEFAULT_DATASET_ROOT).expanduser().resolve()
     if not dataset_root.is_dir():
@@ -76,29 +142,82 @@ def prepare_data_loaders(
             "Pass --data-root or place the dataset in the documented default directory."
         )
 
+    metadata_path = dataset_root / "preprocessing_metadata.json"
+    if input_type == "raw" and metadata_path.is_file():
+        raise ValueError("Processed readouts require --input-type area_averaged. Check --data-root.")
     base_size = 224 if any(name in backbone_name.lower() for name in ("vit", "swin")) else 256
-    train_transform = transforms.Compose(
-        [
-            transforms.RandomResizedCrop(base_size, scale=(0.6, 1.0)),
-            transforms.RandomHorizontalFlip(),
-            transforms.RandomVerticalFlip(),
-            transforms.RandomRotation(25),
-            transforms.ColorJitter(brightness=0.3, contrast=0.3),
+    if input_type == "raw":
+        full_dataset = datasets.ImageFolder(root=dataset_root, loader=_load_raw_image)
+        train_transform = transforms.Compose(
+            [
+                transforms.RandomResizedCrop(base_size, scale=(0.6, 1.0)),
+                transforms.RandomHorizontalFlip(),
+                transforms.RandomVerticalFlip(),
+                transforms.RandomRotation(25),
+                transforms.ColorJitter(brightness=0.3, contrast=0.3),
+                transforms.ToTensor(),
+                transforms.Grayscale(num_output_channels=1),
+            ]
+        )
+        evaluation_transform = transforms.Compose(
+            [
+                evaluation_geometry(base_size),
+                transforms.ToTensor(),
+                transforms.Grayscale(num_output_channels=1),
+            ]
+        )
+    else:
+        # Area-averaged inputs are float32 values in the source grayscale
+        # scale. ToTensor preserves float values, so scale explicitly to the
+        # same 0..1 range used by the raw uint8 pipeline. No resize or crop is
+        # applied because the reduced device grid is part of the experiment.
+        full_dataset = datasets.ImageFolder(
+            root=dataset_root, loader=_load_image_preserving_mode, is_valid_file=_is_readout_file
+        )
+        # Top-level torchvision transforms are pickleable by Windows workers.
+        area_common = [
             transforms.ToTensor(),
-            transforms.Grayscale(num_output_channels=1),
+            transforms.Normalize(mean=(0.0,), std=(input_value_scale,)),
         ]
-    )
-    evaluation_transform = transforms.Compose(
-        [
-            transforms.Resize(base_size + 32),
-            transforms.CenterCrop(base_size),
-            transforms.ToTensor(),
-            transforms.Grayscale(num_output_channels=1),
-        ]
-    )
+        train_transform = transforms.Compose(
+            area_common
+            + [
+                transforms.RandomHorizontalFlip(),
+                transforms.RandomVerticalFlip(),
+                transforms.RandomRotation(25),
+                transforms.ColorJitter(brightness=0.3, contrast=0.3),
+            ]
+        )
+        evaluation_transform = transforms.Compose(area_common)
 
-    full_dataset = datasets.ImageFolder(root=dataset_root, transform=None)
     _validate_classes(full_dataset.classes, expected_classes, dataset_root)
+
+    if input_type == "area_averaged":
+        if metadata_path.is_file():
+            meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if meta.get("sample_count") != len(full_dataset):
+                raise ValueError("Readout count differs from preprocessing_metadata.json")
+            manifest = dataset_root / "manifest.jsonl"
+            outputs = [json.loads(line)["output"] for line in manifest.read_text(encoding="utf-8").splitlines()]
+            actual = {Path(path).relative_to(dataset_root).as_posix() for path, _ in full_dataset.samples}
+            if len(outputs) != len(actual) or set(outputs) != actual:
+                raise ValueError("Readout files do not match manifest.jsonl")
+        # The reduced grid is intentionally preserved, so a batch cannot
+        # collate samples with different dimensions. Fail early with an
+        # actionable message instead of surfacing a late stack error from the
+        # DataLoader. The preprocessing CLI can enforce a common shape with
+        # ``--resize`` before averaging.
+        shapes = set()
+        for path, _ in full_dataset.samples:
+            with _load_image_preserving_mode(path) as image:
+                shapes.add((image.height, image.width))
+        if len(shapes) != 1:
+            preview = sorted(shapes)[:5]
+            raise ValueError(
+                "area_averaged inputs must have one consistent spatial shape for "
+                f"batching, found {len(shapes)} shapes including {preview}. "
+                "Regenerate them with scripts/prepare_conventional.py --resize."
+            )
 
     targets = np.asarray(full_dataset.targets)
     indices = np.arange(len(full_dataset))

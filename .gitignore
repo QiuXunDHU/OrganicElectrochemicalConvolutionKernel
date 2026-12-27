@@ -13,6 +13,7 @@ venv/
 
 # Downloaded third-party image data
 data/raw/UCMerced_LandUse/Images/
+data/processed/UCMerced_conventional/
 
 # Generated experiments, models, and logs
 experiments/
@@ -22,6 +23,7 @@ scripts/experiments/
 *.log
 
 # Internal review artifacts and unpublished metadata
+/delivery/
 *.zip
 *.bak
 CITATION.cff

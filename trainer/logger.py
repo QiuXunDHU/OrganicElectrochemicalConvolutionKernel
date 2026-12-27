@@ -14,8 +14,18 @@ class ExperimentLogger:
     def __init__(self, exp_name, output_root=None):
         self.exp_name = exp_name
         root = Path(output_root or EXPERIMENTS_DIR).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.base_dir = root / f"{exp_name}_{timestamp}"
+        suffix = 0
+        while True:
+            suffix_text = "" if suffix == 0 else f"_{suffix:02d}"
+            candidate = root / f"{exp_name}_{timestamp}{suffix_text}"
+            try:
+                candidate.mkdir()
+                self.base_dir = candidate
+                break
+            except FileExistsError:
+                suffix += 1
         self._lock = threading.Lock()
         self._closed = False
         self._setup_directories()

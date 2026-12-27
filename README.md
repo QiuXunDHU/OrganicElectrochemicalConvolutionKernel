@@ -31,7 +31,7 @@ K_{ij}X_{b,1,su+i,sv+j},
 \qquad s=3.
 $$
 
-卷积前端均为 1→1 通道、kernel size 3、stride 3、无 padding、无 bias。`device` 是固定预设的兼容 CLI 名称；固定预设不参与训练。
+新建卷积前端均为 1→1 通道、kernel size 3、stride 3、无 padding、无 bias。`device` 使用固定的实测权重。加载旧权重时保留其中已有的冻结偏置。
 
 | 模式 | 前端 | 参数状态 |
 |---|---|---|
@@ -67,6 +67,82 @@ data/raw/UCMerced_LandUse/Images/
 ```
 
 加载器会检查类别目录与软件配置是否一致；其他位置可通过 `--data-root` 指定。第三方数据来源与使用条款见 [`data/raw/UCMerced_LandUse/readme.txt`](data/raw/UCMerced_LandUse/readme.txt)。
+
+## Fig. 5 的 UC Merced 面积平均示例
+
+本节对应 Fig. 5D–G、S34 中的 UC Merced 示例和 S35。Fig. 5B、C 使用 Chikusei 数据，另行处理。
+
+**验证范围**　`laplacian` 仅表示标准八邻域卷积核。论文描述的传统器件组在卷积前还需对每个器件覆盖区域内的光强取面积平均。旧 CNN 代码中，两组经同一个原图加载器直接进入卷积。现有存档缺少原面积平均脚本、参数和浮点读数图或特征图。以下实现展示可检查的离线处理流程，不能据此认定已复现原论文的采样参数或分类结果。
+
+### 1. 生成传统组读数图
+
+在仓库根目录执行。输出目录须为空或尚未创建。处理后的文件保留类别和样本名，`manifest.jsonl` 逐图对应原路径和输出路径。`preprocessing_metadata.json` 记录生成命令、顺序、采样参数、格式和数值范围。
+
+```powershell
+python scripts/prepare_conventional.py --input-root data/raw/UCMerced_LandUse/Images --output-root data/processed/UCMerced_conventional/Images --window 3x3 --stride 3x3 --start 0x0 --resize 256x256 --edge-policy drop --output-format tiff
+```
+
+每张图从左上角 `(0,0)` 开始，窗口为 3×3，面积平均步长为 3×3，丢弃右侧和底部不完整的窗口。两组随后各自在输入网格上做 3×3、步长 3、无补边卷积。面积平均步长和卷积步长是两个独立参数。
+
+| 环节 | 传统器件组 | OECK 组 |
+|---|---|---|
+| 离线输入 | PIL 转 8 位灰度 → float32 → 双线性缩放至 256×256 → 面积平均 → 85×85 浮点 TIFF | 保留原图，不做面积平均 |
+| CNN 训练 | 读数除以 255，随机水平和垂直翻转、±25° 旋转、亮度与对比度扰动 | 随机裁剪并缩放至 256×256，执行相同类型的翻转、旋转和颜色扰动，转张量后灰度化 |
+| CNN 验证和测试 | 读数除以 255，保留网格，无随机增强 | RGB 短边缩放至 288，中心裁剪至 256×256，转张量后灰度化 |
+| 前端输出 | `laplacian` 在相邻的 3×3 读数上计算，得到 28×28 | `device` 按行使用 [实测表](data/Phototransistor.csv) 中 0.05 V 的 P1–P9，得到 85×85 |
+
+实测 2,100 张原图中有 44 张尺寸不同于 256×256。示例在平均前统一尺寸以便组批，未使用可选的 `--crop`。指定时，中心裁剪在缩放之后、平均之前进行。读数可保存为无损 float32 TIFF 或 `--output-format npy`，本例范围为 0 至 255。`area_averaged` 加载器不会重复平均、放大或裁剪读数图。
+
+### 2. 分别检查两组前向计算
+
+```powershell
+python scripts/train.py --backbones resnet18 mobilenet_v2 --kernels laplacian --data-root data/processed/UCMerced_conventional/Images --input-type area_averaged --experiment-name Fig5_conventional --device cpu --seed 42 --smoke-test
+
+python scripts/train.py --backbones resnet18 mobilenet_v2 densenet121 --kernels device --data-root data/raw/UCMerced_LandUse/Images --input-type raw --experiment-name Fig5_OECK --device cpu --seed 42 --smoke-test
+```
+
+每条命令只检查每个骨干的一个批次，不训练或评价准确率。当前 DenseNet121 的骨干输入至少需要 29×29。传统组示例产生 28×28，故仅检查 ResNet18 和 MobileNetV2。原 DenseNet121 的面积平均及尺寸处理记录缺失，未改动网络或步长来补足尺寸。
+
+### 3. 核对示例的样本和数值
+
+单元测试无需下载数据。第二条命令需要完整原图和上述 TIFF 输出，报告写入新目录。`paired_splits.csv` 逐图核对路径、类别和划分，`verification.json` 记录区域、权重、尺寸以及显示归一化前的输出。
+
+```powershell
+python -m unittest discover -s tests -v
+python -m scripts.verify_fig5 --seed 42 --output-dir experiments/Fig5_check
+```
+
+分层划分使用 seed 42，训练、验证、测试集分别有 1,260、420、420 张图。两组 2,100 对样本全部匹配。以 float64 独立累加，所有读数相对参考均值的最大绝对误差为 3.052×10⁻⁵。下表使用测试图 `storagetanks/storagetanks93.tif`，坐标从 0 开始，先行后列。
+
+| 检查点 | 参考计算 | 实际值 | 该图卷积输出最大绝对误差 |
+|---|---|---|---|
+| 传统读数 (10,10) | 灰度图第 30–32 行、列的 9 个值之和 1655 ÷ 9 = 183.888888889 | 183.888885498 | — |
+| 传统卷积 (3,3) | 中心读数 × 8 减八邻域之和，得到 0.487581521 | 0.487581402 | 5.36×10⁻⁷ |
+| OECK 卷积 (10,10) | 对测试张量局部 9 个值与 P1–P9 逐项相乘求和，得到 1.162396312 | 1.162396431 | 5.25×10⁻⁶ |
+
+### 4. 单独复核旧 CNN 存档
+
+以下为本次 CPU 复核命令，需在本地提供可信存档及 `models/best_<backbone>_<kernel>.pth`。旧权重和实验记录未随仓库分发。请使用新输出目录。
+
+```powershell
+python -m scripts.replay_cnn --exp-dir scripts/experiments/LandUse_Classification_20250512_222511 --output-dir experiments/replay_20250512_222511 --seed 42 --batch-size 64
+
+python -m scripts.replay_cnn --exp-dir scripts/experiments/LandUse_Classification_20250514_151230 --output-dir experiments/replay_20250514_151230 --seed 42 --batch-size 64
+```
+
+- 旧流程使用 60%/20%/20% 分层划分，划分种子为 42，批量大小为 64。旧日志中的 420 个测试文件名与顺序吻合。两份 CNN 训练记录各含每个组合 150 轮。现存训练脚本启用了预训练，但活动列表为其他骨干，无法确定原 CNN 的预训练开关、训练随机种子、完整启动命令及最佳轮次。`best_` 文件名本身不能证明按最佳验证指标保存。
+- 复核保留旧 `state_dict` 内的冻结偏置。两组均使用原图，旧 `laplacian` 标为 `direct_laplacian`。5 月 14 日的 6 份完整矩阵中有 5 份逐格吻合，包括全部 3 份直接 Laplacian 矩阵。ResNet18／OECK 有两个单元格各差 1。5 月 12 日只有汇总指标，6 个组合中有 4 个的四项指标全部吻合。ResNet18／OECK 正确数相差 1，MobileNetV2／直接 Laplacian 的精确率和 F1 有差异。
+- `replay.json` 对照存档计数及宏平均指标。逐图预测由本次复核重新生成。缺少历史逐图预测，无法定位具体变动样本或原因。Fig. 5E/F 的六类选取和百分比分母未记录，因此只导出完整 21 类计数，未推算六类百分比。
+
+### 5. 新训练和可视化
+
+新训练可移除各组命令的 `--smoke-test`，明确选择 `--epochs`、`--patience`、`--batch-size` 和是否启用 `--pretrained`。保留读数目录的两份记录。`data/experiment_config.json` 和检查点记录输入类型与尺度、预处理参数、命令、种子、各划分路径和权重位置。`data/predictions_<backbone>_<kernel>.csv` 记录 `sample, true_class, predicted_class, model, group, kernel, input_type`。同一批预测生成完整混淆矩阵，行是真实类别，列是预测类别。
+
+将下列实验目录替换为新训练生成的目录。可视化核对检查点中的输入、预处理参数和划分，直接使用测试张量，写入新的 `visualizations/<时间戳>/`。旧裸权重只接受原图，缺少划分种子时默认 42，可用 `--seed` 指定。
+
+```powershell
+python -m scripts.visualize --exp-dir experiments/Fig5_conventional_YYYYMMDD_HHMMSS --backbone resnet18 --kernel laplacian --data-root data/processed/UCMerced_conventional/Images --input-type area_averaged --max-samples 100
+```
 
 ## 使用
 

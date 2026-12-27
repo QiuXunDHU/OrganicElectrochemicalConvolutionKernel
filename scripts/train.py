@@ -1,9 +1,16 @@
 import argparse
+import json
 import logging
 import random
+import subprocess
+import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import numpy as np
 import pandas as pd
@@ -20,7 +27,8 @@ from config import (
     OECT_RESPONSE_SOURCE,
     SUPPORTED_KERNEL_NAMES,
 )
-from data import prepare_data_loaders
+from data import SUPPORTED_INPUT_TYPES, prepare_data_loaders
+from data.dataloader import split_paths
 from models import SUPPORTED_BACKBONES, CustomCNN, load_model_checkpoint
 from trainer import AdvancedTrainer, ExperimentLogger
 from visusalizatio import ResultVisualizer
@@ -46,6 +54,21 @@ def parse_args(argv=None):
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATASET_ROOT)
+    parser.add_argument(
+        "--input-type",
+        choices=SUPPORTED_INPUT_TYPES,
+        default="raw",
+        help=(
+            "Input representation. 'area_averaged' expects float32 TIFF or NPY files "
+            "from prepare_conventional.py."
+        ),
+    )
+    parser.add_argument(
+        "--input-value-scale",
+        type=float,
+        default=255.0,
+        help="Source-scale divisor for area-averaged inputs, usually 255.",
+    )
     parser.add_argument("--output-root", type=Path, default=EXPERIMENTS_DIR)
     parser.add_argument("--experiment-name", default="LandUse_Classification")
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, or a concrete device such as cuda:0")
@@ -59,7 +82,15 @@ def parse_args(argv=None):
         action="store_true",
         help="Validate data/model combinations with one forward pass and skip training.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.input_type == "area_averaged" and "device" in args.kernels:
+        parser.error("The OECK device kernel requires --input-type raw. Run the groups separately.")
+    if len(set(args.backbones)) != len(args.backbones) or len(set(args.kernels)) != len(args.kernels):
+        parser.error("Choose each backbone and kernel only once to keep separate checkpoints.")
+    args.command = subprocess.list2cmdline(
+        ["python", "-m", "scripts.train", *(sys.argv[1:] if argv is None else argv)]
+    )
+    return args
 
 
 def set_global_seed(seed):
@@ -109,6 +140,15 @@ def build_model(backbone, kernel_name, pretrained=False):
 
 
 def experiment_config(args, device):
+    preprocessing_metadata_path = Path(args.data_root).expanduser().resolve() / "preprocessing_metadata.json"
+    preprocessing_metadata = None
+    if preprocessing_metadata_path.is_file():
+        with preprocessing_metadata_path.open("r", encoding="utf-8") as metadata_file:
+            preprocessing_metadata = json.load(metadata_file)
+    if args.input_type == "area_averaged" and not (
+        isinstance(preprocessing_metadata, dict) and preprocessing_metadata.get("area_average")
+    ):
+        raise ValueError(f"Training requires area-average settings in {preprocessing_metadata_path}")
     return {
         "backbones": list(args.backbones),
         "kernels": list(args.kernels),
@@ -118,6 +158,14 @@ def experiment_config(args, device):
         "num_workers": args.num_workers,
         "seed": args.seed,
         "data_root": str(Path(args.data_root).expanduser().resolve()),
+        "input_type": args.input_type,
+        "input_value_scale": args.input_value_scale,
+        "input_preprocessing_metadata": preprocessing_metadata,
+        "input_preprocessing_metadata_path": str(preprocessing_metadata_path)
+        if preprocessing_metadata_path.is_file()
+        else None,
+        "split_ratios": {"train": 0.6, "validation": 0.2, "test": 0.2},
+        "command": args.command,
         "output_root": str(Path(args.output_root).expanduser().resolve()),
         "device": str(device),
         "pretrained": args.pretrained,
@@ -157,12 +205,16 @@ def run_smoke_test(args, device):
                 num_workers=args.num_workers,
                 seed=args.seed,
                 expected_classes=CLASS_NAMES,
+                input_type=args.input_type,
+                input_value_scale=args.input_value_scale,
             )
             model = build_model(backbone, kernel_name, pretrained=False).to(device).eval()
             inputs, _ = next(iter(loaders["train"]))
             with torch.no_grad():
                 outputs = model(inputs.to(device))
             expected_shape = (inputs.shape[0], len(CLASS_NAMES))
+            if not torch.isfinite(outputs).all():
+                raise RuntimeError(f"Non-finite smoke test output for {backbone}/{kernel_name}")
             if tuple(outputs.shape) != expected_shape:
                 raise RuntimeError(
                     f"Smoke test shape mismatch for {backbone}/{kernel_name}: "
@@ -183,9 +235,8 @@ def main(argv=None):
     if args.smoke_test:
         return run_smoke_test(args, device)
 
-    logger = ExperimentLogger(args.experiment_name, output_root=args.output_root)
     config = experiment_config(args, device)
-    logger.save_config(config)
+    logger = ExperimentLogger(args.experiment_name, output_root=args.output_root)
     logging.basicConfig(
         filename=str(logger.base_dir / "logs" / f"training_{datetime.now():%Y%m%d_%H%M%S}.log"),
         level=logging.INFO,
@@ -209,7 +260,19 @@ def main(argv=None):
                         num_workers=args.num_workers,
                         seed=args.seed,
                         expected_classes=CLASS_NAMES,
+                        input_type=args.input_type,
+                        input_value_scale=args.input_value_scale,
                     )
+                    current_paths = split_paths(loaders)
+                    if "split_paths" not in config:
+                        config["split_paths"] = current_paths
+                        config["checkpoints"] = [
+                            f"models/best_{name}_{kernel}.pth"
+                            for name in args.backbones for kernel in args.kernels
+                        ]
+                        logger.save_config(config)
+                    elif current_paths != config["split_paths"]:
+                        raise ValueError("Dataset membership changed during the experiment")
                     model = build_model(backbone, kernel_name, pretrained=args.pretrained)
                     trainer = AdvancedTrainer(model, device=device, logger=logger)
                     checkpoint_path = logger.base_dir / "models" / f"best_{backbone}_{kernel_name}.pth"
@@ -246,6 +309,9 @@ def main(argv=None):
                         class_names=CLASS_NAMES,
                         save_path=confusion_path,
                         device=device,
+                        sample_paths=current_paths["test"],
+                        kernel_name=kernel_name,
+                        input_type=args.input_type,
                     )
                     results.append(
                         {
@@ -285,7 +351,7 @@ def main(argv=None):
     if failures:
         print(f"Completed {len(results)} combinations with {failures} failure(s).")
     print(f"Experiment outputs: {logger.base_dir}")
-    return 0
+    return int(failures > 0)
 
 
 if __name__ == "__main__":
